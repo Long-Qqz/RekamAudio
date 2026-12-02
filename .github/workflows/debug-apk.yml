@@ -63,11 +63,14 @@ jobs:
             - Draggable floating record button · 悬浮录音按钮，按住拖动即可改变位置
             - File size shown in recording list · 录音列表显示文件大小与日期
             - App version shown in Settings · 设置页显示应用版本号
+            - Built-in diagnostics log, exportable from Settings · 内置诊断日志，设置页可一键导出
             - Fixed signing key · 固定签名密钥，新版可直接覆盖安装升级
 
             ## 🐞 Fixes / 修复
 
             - Intermittent silent recordings · 修复偶发录不上声音（唤醒锁 + 投影复用 + 读错误检测）
+            - Mid-session audio loss now warns right away · 录音中途声音中断会立即提示（不再等到停止）
+            - Save failures no longer reported as "nothing recorded" · 保存失败不再误报为"没录到声音"
             - Stop could hang while encoding · 修复点击停止后编码卡死
             - Long recordings losing audio · 修复长录音丢失音频
 
