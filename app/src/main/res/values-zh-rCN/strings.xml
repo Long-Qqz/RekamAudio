@@ -64,10 +64,17 @@
     <string name="capture_failed_text">未录到声音，请重新授权后重试。</string>
     <string name="capture_silent_title">暂时没有采集到声音</string>
     <string name="capture_silent_text">暂无声音，仍在录，请确认有声音在播放。</string>
+    <string name="capture_starved_text">声音中断，请重新开始录音。</string>
+    <string name="capture_save_failed_title">录音保存失败</string>
+    <string name="capture_save_failed_text">已录到音频但保存失败，请重试。</string>
     <string name="capture_partial_text">录音中断，已保存到中断前，请重新开始。</string>
     <string name="capture_partial_short">录音中断，已录部分已保存</string>
     <string name="about_category">关于</string>
     <string name="app_version">应用版本</string>
+    <string name="export_diagnostics">导出诊断日志</string>
+    <string name="export_diagnostics_desc">用于排查录音异常，保存到下载目录</string>
+    <string name="export_diagnostics_done">日志已保存到 下载/RekamAudio</string>
+    <string name="export_diagnostics_empty">暂无诊断日志</string>
     <string name="confirm">确定</string>
     <string name="cancel">取消</string>
 

@@ -1,5 +1,6 @@
 package com.example.rekamaudio.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,9 +30,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -40,6 +43,10 @@ import com.example.rekamaudio.BuildConfig
 import com.example.rekamaudio.R
 import com.example.rekamaudio.data.model.AudioQuality
 import com.example.rekamaudio.data.model.Mp3Bitrate
+import com.example.rekamaudio.service.DiagnosticsLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +59,8 @@ fun SettingsScreen(
     val streamingEnabled by viewModel.streamingEncoding.collectAsState()
     var showQualityDialog by remember { mutableStateOf(false) }
     var showBitrateDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     if (showQualityDialog) {
         AudioQualityDialog(
@@ -139,6 +148,31 @@ fun SettingsScreen(
                 title = stringResource(R.string.app_version),
                 subtitle = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                 onClick = {}
+            )
+
+            SettingsItem(
+                title = stringResource(R.string.export_diagnostics),
+                subtitle = stringResource(R.string.export_diagnostics_desc),
+                onClick = {
+                    DiagnosticsLog.init(context)
+                    if (!DiagnosticsLog.hasContent()) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.export_diagnostics_empty),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        scope.launch {
+                            val uri = withContext(Dispatchers.IO) { DiagnosticsLog.export(context) }
+                            val message = if (uri != null) {
+                                R.string.export_diagnostics_done
+                            } else {
+                                R.string.export_diagnostics_empty
+                            }
+                            Toast.makeText(context, context.getString(message), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
             )
         }
     }

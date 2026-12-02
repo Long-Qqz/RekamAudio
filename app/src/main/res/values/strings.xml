@@ -64,10 +64,17 @@
     <string name="capture_failed_text">Nothing captured — grant screen recording again and retry.</string>
     <string name="capture_silent_title">No sound captured yet</string>
     <string name="capture_silent_text">No sound yet — still recording. Start playback to capture.</string>
+    <string name="capture_starved_text">Audio stopped arriving — please start a new recording.</string>
+    <string name="capture_save_failed_title">Saving failed</string>
+    <string name="capture_save_failed_text">Audio was captured but could not be saved. Please retry.</string>
     <string name="capture_partial_text">Interrupted — the audio before it was saved. Please start again.</string>
     <string name="capture_partial_short">Recording interrupted, captured part saved</string>
     <string name="about_category">About</string>
     <string name="app_version">App version</string>
+    <string name="export_diagnostics">Export diagnostics log</string>
+    <string name="export_diagnostics_desc">For troubleshooting recording issues, saved to Downloads</string>
+    <string name="export_diagnostics_done">Log saved to Downloads/RekamAudio</string>
+    <string name="export_diagnostics_empty">No diagnostics log yet</string>
     <string name="confirm">Confirm</string>
     <string name="cancel">Cancel</string>
 

@@ -110,6 +110,16 @@ class AudioCaptureService : Service() {
     // capture is actually delivering sound rather than all-zero frames.
     @Volatile private var sessionPeakAmplitude = 0
 
+    // Last moment any data at all arrived. Once audio has been heard a quiet
+    // stretch is normal, but a source that stops delivering entirely mid-session
+    // is a real failure and must not pass unnoticed.
+    @Volatile private var lastDataAt = 0L
+
+    // Throttles the periodic health line written to the diagnostics log.
+    @Volatile private var lastHeartbeatAt = 0L
+    @Volatile private var chunksRead = 0L
+    @Volatile private var emptyReads = 0L
+
     // Direct buffer required by the non-blocking read overload. Reading without
     // blocking keeps the capture loop iterating even when the system delivers
     // nothing, so the watchdog below can actually run.
@@ -117,9 +127,11 @@ class AudioCaptureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticsLog.init(this)
         createNotificationChannel()
         mediaProjectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         overlayManager = OverlayManager(this)
+        DiagnosticsLog.log("service created, version=${com.example.rekamaudio.BuildConfig.VERSION_NAME}")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -330,11 +342,22 @@ class AudioCaptureService : Service() {
                 consecutiveReadErrors = 0
                 captureFailureNotified = false
                 totalBytesCaptured = 0L
-                lastCaptureProgressAt = SystemClock.elapsedRealtime()
-                nextStallWarnAt = SystemClock.elapsedRealtime() + CAPTURE_STALL_WARN_MS
+                val sessionNow = SystemClock.elapsedRealtime()
+                lastCaptureProgressAt = sessionNow
+                lastDataAt = sessionNow
+                lastHeartbeatAt = sessionNow
+                nextStallWarnAt = sessionNow + CAPTURE_STALL_WARN_MS
                 stallWarningActive = false
                 sessionPeakAmplitude = 0
+                chunksRead = 0L
+                emptyReads = 0L
                 pcmReadBuffer = ByteBuffer.allocateDirect(bufferSize)
+                DiagnosticsLog.startSession()
+                DiagnosticsLog.log(
+                    "capture start: format=$audioFormat rate=$sampleRate channels=$CHANNEL_COUNT " +
+                        "bufferSize=$bufferSize quality=$audioQuality overlayMode=$isOverlayMode " +
+                        "sdk=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER} ${Build.MODEL}"
+                )
                 // A fresh session starts with a clean button.
                 clearAllOverlayWarnings()
 
@@ -674,6 +697,7 @@ class AudioCaptureService : Service() {
                     // Nothing real was captured, so there is nothing worth
                     // keeping. Say so instead of saving an empty file.
                     Log.e("AudioCaptureService", "Streaming session never received real audio")
+                    DiagnosticsLog.log("finalize: captured 0 bytes, nothing saved")
                     pcmFile.delete()
                     mp3File.delete()
                     withMainThread { overlayManager.hideEncoding() }
@@ -685,6 +709,10 @@ class AudioCaptureService : Service() {
                 } else if (streamOk && !state.stalled.get() && mp3File.length() > 0L) {
                     copyFileToMediaStore(mp3File, "recording_$timestamp.mp3", "audio/mpeg")
                     Log.d("AudioCaptureService", "Streaming MP3 saved (${mp3File.length()} bytes)")
+                    DiagnosticsLog.log(
+                        "finalize: saved stream mp3=${mp3File.length()} " +
+                            "captured=$totalBytesCaptured pcm=${pcmFile.length()}"
+                    )
                     withMainThread { overlayManager.hideEncoding() }
                     restoreIdleNotification()
                     pcmFile.delete()
@@ -696,16 +724,31 @@ class AudioCaptureService : Service() {
                             "encoding ${pcmFile.length()} bytes of PCM backup"
                     )
                     withMainThread { overlayManager.showEncoding() }
+                    DiagnosticsLog.log(
+                        "finalize: falling back to PCM re-encode pcm=${pcmFile.length()} " +
+                            "streamOk=$streamOk stalled=${state.stalled.get()}"
+                    )
                     encodeMp3Async(pcmFile, timestamp, bitrate, "${timestamp}_fb")
                 } else {
-                    Log.e("AudioCaptureService", "Streaming MP3 produced no usable output")
+                    // Audio did arrive but neither the live stream nor the PCM
+                    // backup produced anything usable, so saying "nothing was
+                    // recorded" would be wrong and hides a save failure.
+                    Log.e(
+                        "AudioCaptureService",
+                        "Streaming MP3 produced no usable output (captured=$totalBytesCaptured " +
+                            "pcm=${pcmFile.length()} streamOk=$streamOk)"
+                    )
+                    DiagnosticsLog.log(
+                        "finalize: no usable output captured=$totalBytesCaptured " +
+                            "pcm=${pcmFile.length()} streamOk=$streamOk stalled=${state.stalled.get()}"
+                    )
                     pcmFile.delete()
                     mp3File.delete()
                     withMainThread { overlayManager.hideEncoding() }
                     restoreIdleNotification()
                     reportCaptureFailure(
-                        getString(R.string.capture_failed_title),
-                        getString(R.string.capture_failed_text)
+                        getString(R.string.capture_save_failed_title),
+                        getString(R.string.capture_save_failed_text)
                     )
                 }
             } catch (t: Throwable) {
@@ -1236,8 +1279,12 @@ class AudioCaptureService : Service() {
             direct.get(buffer, 0, copied)
             consecutiveReadErrors = 0
             totalBytesCaptured += result
+            chunksRead++
+            val now = SystemClock.elapsedRealtime()
+            lastDataAt = now
             updatePeakAmplitude(buffer, copied)
-            lastCaptureProgressAt = SystemClock.elapsedRealtime()
+            lastCaptureProgressAt = now
+            heartbeatIfDue(tag, now)
             if (stallWarningActive && sessionPeakAmplitude >= AUDIBLE_PEAK_THRESHOLD) {
                 clearStallWarning()
             }
@@ -1253,8 +1300,27 @@ class AudioCaptureService : Service() {
         // time between real frames, so just wait briefly and try again. Nothing
         // is written: the file only ever contains real audio, which keeps the
         // timeline honest and cannot introduce gaps between frames.
+        emptyReads++
+        heartbeatIfDue(tag, SystemClock.elapsedRealtime())
         Thread.sleep(EMPTY_READ_SLEEP_MS)
         return 0
+    }
+
+    /**
+     * Writes one line every half minute describing the health of the stream.
+     *
+     * Without this the log would be empty during the exact case that matters:
+     * a long session that looks fine on screen and delivers nothing.
+     */
+    private fun heartbeatIfDue(tag: String, now: Long) {
+        if (now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return
+        lastHeartbeatAt = now
+        val seconds = ((now - lastCaptureProgressAt) / 1000L)
+        DiagnosticsLog.log(
+            "[$tag] heartbeat: chunks=$chunksRead empty=$emptyReads " +
+                "bytes=$totalBytesCaptured peak=$sessionPeakAmplitude " +
+                "sinceData=${seconds}s errors=$consecutiveReadErrors"
+        )
     }
 
     /**
@@ -1284,6 +1350,14 @@ class AudioCaptureService : Service() {
             "[$tag] AudioRecord.read error=$code (consecutive=$consecutiveReadErrors)" +
                 if (extra != null) " $extra" else ""
         )
+        // Every error would flood the log; the first and then every tenth is
+        // enough to show whether a source died or just hiccuped.
+        if (consecutiveReadErrors == 1 || consecutiveReadErrors % 10 == 0) {
+            DiagnosticsLog.log(
+                "[$tag] read error=$code consecutive=$consecutiveReadErrors " +
+                    "captured=$totalBytesCaptured" + (extra?.let { " $it" } ?: "")
+            )
+        }
         if (consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
             notifyCaptureFailureOnce()
         } else {
@@ -1305,12 +1379,16 @@ class AudioCaptureService : Service() {
      */
     private fun captureStallState(): Int {
         if (!isRecording) return STALL_NONE
-        // Real audio has been heard at least once: the pipeline works, and a
-        // quiet stretch afterwards is normal and must not nag the user.
-        if (sessionPeakAmplitude >= AUDIBLE_PEAK_THRESHOLD) return STALL_NONE
-        if (SystemClock.elapsedRealtime() < nextStallWarnAt) return STALL_NONE
-        nextStallWarnAt = SystemClock.elapsedRealtime() + CAPTURE_STALL_REWARN_MS
-        return STALL_WARN
+        // Quiet stretches are normal once real audio has been heard, but a
+        // source that stops delivering anything at all is a real failure and
+        // must not wait until stopping to surface.
+        val now = SystemClock.elapsedRealtime()
+        val silent = sessionPeakAmplitude < AUDIBLE_PEAK_THRESHOLD
+        val starved = now - lastDataAt > MID_SESSION_DATA_STALL_MS
+        if (!silent && !starved) return STALL_NONE
+        if (now < nextStallWarnAt) return STALL_NONE
+        nextStallWarnAt = now + CAPTURE_STALL_REWARN_MS
+        return if (starved && !silent) STALL_WARN_STARVED else STALL_WARN
     }
 
     /**
@@ -1321,17 +1399,29 @@ class AudioCaptureService : Service() {
      * Returns true when the loop should stop.
      */
     private fun handleCaptureStall(tag: String): Boolean {
-        if (captureStallState() == STALL_WARN) {
-            Log.w("AudioCaptureService", "[$tag] No real audio captured yet")
-            notifyCaptureStalled()
+        val stallState = captureStallState()
+        if (stallState != STALL_NONE) {
+            DiagnosticsLog.log(
+                "[$tag] stall warning starved=${stallState == STALL_WARN_STARVED} " +
+                    "peak=$sessionPeakAmplitude bytes=$totalBytesCaptured " +
+                    "sinceData=${(SystemClock.elapsedRealtime() - lastDataAt) / 1000}s"
+            )
+            notifyCaptureStalled(stallState == STALL_WARN_STARVED)
+        } else if (stallWarningActive &&
+            sessionPeakAmplitude >= AUDIBLE_PEAK_THRESHOLD &&
+            SystemClock.elapsedRealtime() - lastDataAt <= MID_SESSION_DATA_STALL_MS
+        ) {
+            clearStallWarning()
         }
         return false
     }
 
-    private fun notifyCaptureStalled() {
-        Log.w("AudioCaptureService", "Session still has no real audio")
+    private fun notifyCaptureStalled(starved: Boolean = false) {
+        DiagnosticsLog.log("session not receiving audio, warning shown (starved=$starved)")
         stallWarningActive = true
-        val message = getString(R.string.capture_silent_text)
+        val message = getString(
+            if (starved) R.string.capture_starved_text else R.string.capture_silent_text
+        )
 
         // Prefer the floating button: it is where the user is looking, and a
         // hint next to it is impossible to miss.
@@ -1385,6 +1475,11 @@ class AudioCaptureService : Service() {
      */
     private fun reportCaptureFailure(title: String, detail: String) {
         Log.e("AudioCaptureService", "Capture failure: $title / $detail")
+        DiagnosticsLog.log(
+            "capture failure shown: $title / $detail " +
+                "(captured=$totalBytesCaptured chunks=$chunksRead empty=$emptyReads " +
+                "peak=$sessionPeakAmplitude errors=$consecutiveReadErrors)"
+        )
         withMainThread { overlayManager.updateState(false) }
         failureWarningActive = true
 
@@ -1418,7 +1513,15 @@ class AudioCaptureService : Service() {
     }
 
     private fun stopRecording() {
+        val wasRecording = isRecording
         isRecording = false
+        if (wasRecording) {
+            DiagnosticsLog.log(
+                "capture stop: bytes=$totalBytesCaptured chunks=$chunksRead empty=$emptyReads " +
+                    "peak=$sessionPeakAmplitude errors=$consecutiveReadErrors " +
+                    "sinceData=${(SystemClock.elapsedRealtime() - lastDataAt) / 1000}s"
+            )
+        }
         // The hint belongs to the session that is ending.
         clearStallWarning()
         // Invalidate any half-finished setup so it can never resurrect a session
@@ -1523,6 +1626,17 @@ class AudioCaptureService : Service() {
 
         private const val STALL_NONE = 0
         private const val STALL_WARN = 1
+        private const val STALL_WARN_STARVED = 2
+
+        /**
+         * How long the source may deliver nothing at all before a session that
+         * already had audio is treated as broken. Quiet stretches are normal;
+         * a total delivery stop of this length is not.
+         */
+        private const val MID_SESSION_DATA_STALL_MS = 120_000L
+
+        /** Interval between health lines written to the diagnostics log. */
+        private const val HEARTBEAT_INTERVAL_MS = 30_000L
 
         /** Bounded pipe queue so a stalled reader can never block the capture loop. */
         private const val FIFO_QUEUE_CAPACITY = 32

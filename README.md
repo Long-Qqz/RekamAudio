@@ -42,6 +42,7 @@ Unlike traditional recorders that use the microphone, Rekam Audio taps directly 
 *   **📂 Built-in Manager**
     *   Play, **rename**, **share**, or **delete** recordings.
     *   File size and recording date shown for every item.
+    *   **🧾 Diagnostics log** – export a capture log from Settings when a recording misbehaves.
 
 *   **🌐 Multilingual**
     *   English, 简体中文, 繁體中文, Bahasa Indonesia.
@@ -82,6 +83,7 @@ Unlike traditional recorders that use the microphone, Rekam Audio taps directly 
 *   **📂 录音管理**
     *   播放、**重命名**、**分享**、**删除**录音文件。
     *   列表显示每个文件的录制日期和大小。
+    *   **🧾 诊断日志** – 录音异常时可在设置页一键导出日志，便于排查原因。
 
 *   **🌐 多语言**
     *   英语、简体中文、繁體中文、印尼语。
